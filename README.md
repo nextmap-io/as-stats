@@ -361,7 +361,7 @@ Everything is environment-variable driven. The full list lives in
 | Variable | Default | Description |
 |---|---|---|
 | `CLICKHOUSE_PASSWORD` | *required* | Strong password for the `asstats` user |
-| `CLICKHOUSE_IMAGE` | `clickhouse/clickhouse-server:24.3-alpine` | ClickHouse server image used by the compose files. 26.8 LTS (`…:26.8.36.3-alpine`) is tested too; switching is a one-way data upgrade, see [Upgrading ClickHouse](#upgrading-clickhouse-243--268-lts) |
+| `CLICKHOUSE_IMAGE` | `clickhouse/clickhouse-server:24.3-alpine` | ClickHouse server image used by the compose files. 26.8 LTS (`…:26.8.59.11-alpine`) is tested too; switching is a one-way data upgrade, see [Upgrading ClickHouse](#upgrading-clickhouse-243--268-lts) |
 | `COLLECTOR_LISTEN_NETFLOW` | `:2055` | NetFlow / IPFIX UDP listen address |
 | `COLLECTOR_LISTEN_SFLOW` | `:6343` | sFlow UDP listen address |
 | `COLLECTOR_ALLOWED_EXPORTERS` | *(none: any source, with a startup warning)* | Comma-separated exporter IPs / CIDRs, e.g. `192.0.2.1,198.51.100.0/28,2001:db8::1`. Datagrams from other sources are dropped before decoding and counted in `asstats_datagrams_rejected_total{listener}`. Needs the routers' real source addresses (host networking). Also firewall UDP 2055 / 6343 to the same sources |
