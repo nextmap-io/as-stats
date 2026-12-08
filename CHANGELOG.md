@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Dependencies: clickhouse-go 2.52, go-oidc 3.22 (go-jose 4.1.8,
+  klauspost/compress 1.20.4, brotli 1.3.0, x/sys 0.50), runtime images on
+  Alpine 3.25, frontend npm group (11 updates, including typescript-eslint
+  8.74, which moves off the vulnerable minimatch 10).
+- ClickHouse 26.8: the tested and documented image is now
+  `clickhouse/clickhouse-server:26.8.59.11-alpine` (latest 26.8 LTS patch;
+  26.8.36.3 remains the minimum for CVE-2026-116366).
+
 ## [3.7.2] - 2026-11-15
 
 ### Security
