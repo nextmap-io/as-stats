@@ -176,6 +176,7 @@ func NewRouter(ctx context.Context, s *store.ClickHouseStore, cfg *config.APICon
 			r.Get("/overview", h.Overview)
 			r.Get("/top/as", h.TopAS)
 			r.Get("/top/as/traffic", h.TopASTraffic)
+			r.Get("/top/as/traffic/ip-version", h.TopASTrafficByIPVersion)
 			r.Get("/top/ip", h.TopIP)
 			r.Get("/top/prefix", h.TopPrefix)
 			r.Get("/top/country", h.TopCountry)
