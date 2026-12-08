@@ -85,6 +85,10 @@ func TestPerASListsGroupPrivateASNs(t *testing.T) {
 			_, err := s.Talkers(ctx, "as", from, to, 10)
 			return err
 		}},
+		"TopASTrafficByIPVersion": {"t.as_number", func(s *ClickHouseStore) error {
+			_, _, _, err := s.TopASTrafficByIPVersion(ctx, p)
+			return err
+		}},
 		"Conversations/src_dst_as": {"t.src_as", func(s *ClickHouseStore) error {
 			_, err := s.Conversations(ctx, p, "src_dst_as", true)
 			return err

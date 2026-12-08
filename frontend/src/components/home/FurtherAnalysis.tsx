@@ -12,9 +12,9 @@ const ITEMS = [
     body: "Traffic stacked per link, IPv4, IPv6 or both, in Network › Links.",
   },
   {
-    to: "/top/as",
+    to: "/top/as/graphs",
     title: "Per-network charts",
-    body: "Every AS name opens its own page with its traffic by link, peers and top IPs.",
+    body: "The top networks, IPv4 and IPv6 side by side, coloured by link, in Traffic › AS graphs.",
   },
 ] as const
 

@@ -1,7 +1,9 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
+	"strconv"
 
 	"github.com/nextmap-io/as-stats/internal/store"
 )
@@ -68,6 +70,55 @@ func (h *Handler) TopASTraffic(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, Response{
 		Data: results,
 		Meta: &ResponseMeta{From: p.From, To: p.To, Limit: p.Limit, StepSeconds: store.ASSeriesStepSeconds(p.From, p.To)},
+	})
+}
+
+// parseTopASByIPVersionParams reads the query of /top/as/traffic/ip-version:
+// the common filters (window, link / links, direction), limit 1–50 (default
+// 50, larger values clamped). ip_version is refused: the endpoint returns both
+// versions of one ranking, and a filter would silently change that ranking.
+func parseTopASByIPVersionParams(r *http.Request) (store.QueryParams, error) {
+	q := r.URL.Query()
+	if q.Has("ip_version") {
+		return store.QueryParams{}, errors.New("ip_version is not supported here: the response holds both IPv4 and IPv6 series of one ranking")
+	}
+	p := parseQueryParams(r)
+	p.Limit = store.MaxTopASTrafficLimit
+	if v := q.Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			return store.QueryParams{}, errors.New("limit must be a positive integer")
+		}
+		p.Limit = min(n, store.MaxTopASTrafficLimit)
+	}
+	if !p.To.After(p.From) {
+		return store.QueryParams{}, errors.New("to must be after from")
+	}
+	// One page only, ranked by bytes.
+	p.Offset, p.Metric, p.IPVersion = 0, "", 0
+	return p, nil
+}
+
+// TopASTrafficByIPVersion handles GET /api/v1/top/as/traffic/ip-version: the
+// top ASes ranked once on all traffic, each with its per-link series split
+// into IPv4 and IPv6. meta.from / meta.to are the complete-bucket window the
+// store read (store.ASTrafficWindow), meta.step_seconds its bucket width.
+func (h *Handler) TopASTrafficByIPVersion(w http.ResponseWriter, r *http.Request) {
+	p, err := parseTopASByIPVersionParams(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	p.ExcludeAS = h.LocalAS
+
+	results, from, to, err := h.Store.TopASTrafficByIPVersion(r.Context(), p)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, Response{
+		Data: results,
+		Meta: &ResponseMeta{From: from, To: to, Limit: p.Limit, StepSeconds: store.ASSeriesStepSeconds(p.From, p.To)},
 	})
 }
 

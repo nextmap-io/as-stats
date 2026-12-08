@@ -43,12 +43,15 @@ type responseCache struct {
 	entries map[string]*list.Element
 	lru     *list.List // front = most recently used
 	bytes   int
+	// maxEntry: responses larger than this are not cached.
+	maxEntry int
 }
 
 func newResponseCache() *responseCache {
 	return &responseCache{
-		entries: make(map[string]*list.Element),
-		lru:     list.New(),
+		entries:  make(map[string]*list.Element),
+		lru:      list.New(),
+		maxEntry: maxCacheEntryBytes,
 	}
 }
 
@@ -70,7 +73,7 @@ func (c *responseCache) get(key string) (*cacheEntry, bool) {
 }
 
 func (c *responseCache) put(e *cacheEntry) {
-	if len(e.body) > maxCacheEntryBytes {
+	if len(e.body) > c.maxEntry {
 		return
 	}
 
@@ -132,7 +135,17 @@ func (r *responseRecorder) Write(b []byte) (int, error) {
 
 // Cache returns a middleware that caches successful GET responses in memory.
 func Cache(ttl time.Duration) func(http.Handler) http.Handler {
+	return CacheWithEntryLimit(ttl, maxCacheEntryBytes)
+}
+
+// CacheWithEntryLimit is Cache with another cap on a single response, for a
+// route whose ordinary response is above the 4 MiB default and would
+// otherwise never be cached: /top/as/traffic/ip-version holds 50 ASes × 2 IP
+// versions × links × buckets, ~6–8 MiB of JSON over 24 h or 7 days. It is its
+// own LRU, with the same count and 64 MiB total caps.
+func CacheWithEntryLimit(ttl time.Duration, maxEntryBytes int) func(http.Handler) http.Handler {
 	cache := newResponseCache()
+	cache.maxEntry = maxEntryBytes
 
 	// Cleanup goroutine
 	go func() {

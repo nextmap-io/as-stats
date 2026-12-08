@@ -19,6 +19,7 @@ function page<K extends string>(load: () => Promise<Record<K, ComponentType>>, n
 
 const Dashboard = page(() => import("@/pages/Dashboard"), "Dashboard")
 const TopAS = page(() => import("@/pages/TopAS"), "TopAS")
+const ASGraphs = page(() => import("@/pages/ASGraphs"), "ASGraphs")
 const TopIP = page(() => import("@/pages/TopIP"), "TopIP")
 const TopPrefixes = page(() => import("@/pages/TopPrefixes"), "TopPrefixes")
 const Countries = page(() => import("@/pages/Countries"), "Countries")
@@ -58,6 +59,7 @@ function AppWithProviders() {
           <Route element={<AppLayout />}>
             <Route path="/" element={<Dashboard />} />
             <Route path="/top/as" element={<TopAS />} />
+            <Route path="/top/as/graphs" element={<ASGraphs />} />
             <Route path="/top/ip" element={<TopIP />} />
             <Route path="/top/prefix" element={<TopPrefixes />} />
             <Route path="/countries" element={<Countries />} />

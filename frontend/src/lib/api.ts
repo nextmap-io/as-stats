@@ -9,6 +9,7 @@ import type {
   ASDetailData,
   ASInfo,
   ASTraffic,
+  ASTrafficByIPVersion,
   AuditLogEntry,
   Conversation,
   CountryTraffic,
@@ -124,6 +125,8 @@ async function fetchAPI<T>(
 
 export const api = {
   topAS: (filters?: QueryFilters) => fetchAPI<ASTraffic[]>("/top/as", filters),
+  topASTrafficByIPVersion: (filters?: QueryFilters) =>
+    fetchAPI<ASTrafficByIPVersion[]>("/top/as/traffic/ip-version", filters),
   topIP: (filters?: QueryFilters) => fetchAPI<IPTraffic[]>("/top/ip", filters),
   topPrefix: (filters?: QueryFilters) => fetchAPI<PrefixTraffic[]>("/top/prefix", filters),
   topCountry: (filters?: QueryFilters) => fetchAPI<CountryTraffic[]>("/top/country", filters),
