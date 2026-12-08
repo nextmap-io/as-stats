@@ -18,6 +18,7 @@ interface RouteDef {
 const ROUTES: RouteDef[] = [
   { label: "Dashboard", path: "/" },
   { label: "Top AS", path: "/top/as" },
+  { label: "AS graphs (IPv4 / IPv6 by link)", path: "/top/as/graphs" },
   { label: "Top IP", path: "/top/ip" },
   { label: "Prefixes", path: "/top/prefix" },
   { label: "Countries", path: "/countries" },

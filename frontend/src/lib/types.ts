@@ -355,6 +355,23 @@ export interface ASTrafficDetail {
   series: LinkTimeSeries[]
 }
 
+/**
+ * One AS of GET /top/as/traffic/ip-version (mirrors model.ASTrafficByIPVersion):
+ * ranked once on all its traffic, then its per-link series split by IP
+ * version. bytes_v4 + bytes_v6 can be below bytes (rows of no known version);
+ * the series only hold traffic credited to a configured link. In the series,
+ * bytes_in is what the AS sent (our inbound), bytes_out what it received.
+ */
+export interface ASTrafficByIPVersion {
+  as_number: number
+  as_name: string
+  bytes: number
+  bytes_v4: number
+  bytes_v6: number
+  series_v4: LinkTimeSeries[]
+  series_v6: LinkTimeSeries[]
+}
+
 export interface LinkConfig {
   tag: string
   router_ip: string

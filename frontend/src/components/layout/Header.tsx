@@ -80,6 +80,7 @@ export function Header() {
 
   const traffic: NavItem[] = [
     { to: "/top/as", label: "Top AS" },
+    { to: "/top/as/graphs", label: "AS graphs" },
     { to: "/top/ip", label: "Top IP" },
     { to: "/top/prefix", label: "Prefixes" },
     { to: "/countries", label: "Countries" },
@@ -434,11 +435,11 @@ function NavMenu({
               onClick={onClose}
               className={cn(
                 "block px-3.5 py-1.5 text-sm",
-                isActive(pathname, item.to)
+                isCurrentItem(pathname, item.to, group.items)
                   ? "font-semibold text-foreground"
                   : "text-foreground-secondary hover:bg-accent hover:text-foreground",
               )}
-              aria-current={isActive(pathname, item.to) ? "page" : undefined}
+              aria-current={isCurrentItem(pathname, item.to, group.items) ? "page" : undefined}
             >
               {item.label}
             </Link>
@@ -495,4 +496,11 @@ function NavLink({ to, active, children }: { to: string; active: boolean; childr
 function isActive(pathname: string, to: string): boolean {
   if (to === "/") return pathname === "/"
   return pathname.startsWith(to)
+}
+
+// The item of a group the page belongs to: the longest matching path, so
+// /top/as/graphs marks "AS graphs" and not "Top AS" as well.
+function isCurrentItem(pathname: string, to: string, items: NavItem[]): boolean {
+  if (!isActive(pathname, to)) return false
+  return !items.some(i => i.to.length > to.length && isActive(pathname, i.to))
 }

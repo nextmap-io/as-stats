@@ -12,7 +12,7 @@ import type { LinkTimeSeries } from "@/lib/types"
 import { useUnit } from "@/hooks/useUnit"
 import { axisTick, seriesColor, tooltipBoxStyle, useChartColors, annotationLabel, X_TICK_MARGIN } from "@/hooks/useChartColors"
 import { inferStepSeconds, formatTimeShort, timeTicks } from "./time"
-import { rateAxisTicks } from "@/lib/rate"
+import { rateAxisTicks, type RateKind } from "@/lib/rate"
 
 
 interface LinkTrafficChartProps {
@@ -26,10 +26,16 @@ interface LinkTrafficChartProps {
   timeBounds?: { from: number; to: number }
   /** Bucket width from the API (meta.step_seconds); inferred when absent. */
   stepSeconds?: number
+  /**
+   * Minimum stacked extent per bucket (bytes or packets, matching what the
+   * chart plots), to put several charts on one scale. The axis still grows
+   * to fit this chart's own data.
+   */
+  yExtents?: Partial<Record<RateKind, { up: number; down: number }>>
 }
 
 
-export function LinkTrafficChart({ series, height = 260, title, linkColors, p95In, p95Out, hideLegend, timeBounds, stepSeconds }: LinkTrafficChartProps) {
+export function LinkTrafficChart({ series, height = 260, title, linkColors, p95In, p95Out, hideLegend, timeBounds, stepSeconds, yExtents }: LinkTrafficChartProps) {
   const { formatValue, formatAxis, unit } = useUnit()
   const chartColors = useChartColors()
   if (!series.length) return null
@@ -154,6 +160,11 @@ export function LinkTrafficChart({ series, height = 260, title, linkColors, p95I
   let yMin = 0
   let yMax = usePps ? 0 : (p95In ?? 0)
   if (!usePps && p95Out) yMin = -p95Out
+  const shared = yExtents?.[kind]
+  if (shared) {
+    yMax = Math.max(yMax, shared.up)
+    yMin = Math.min(yMin, -shared.down)
+  }
   for (const row of dataByTs.values()) {
     let up = 0
     let down = 0

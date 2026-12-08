@@ -1,7 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
 import { api, isApiError } from "@/lib/api"
 import { liveStatusFromLegacy } from "@/lib/status"
-import type { QueryFilters, ReportSchedule } from "@/lib/types"
+import type { LinkConfig, QueryFilters, ReportSchedule } from "@/lib/types"
 
 const REFETCH = 300_000 // 5 minutes
 
@@ -9,6 +9,15 @@ export function useTopAS(filters: QueryFilters) {
   return useQuery({
     queryKey: ["top-as", filters],
     queryFn: () => api.topAS(filters),
+    refetchInterval: REFETCH,
+  })
+}
+
+/** Top ASes ranked once on all traffic, per-link series split by IP version. */
+export function useTopASTrafficByIPVersion(filters: QueryFilters) {
+  return useQuery({
+    queryKey: ["top-as-traffic-ipv", filters],
+    queryFn: () => api.topASTrafficByIPVersion(filters),
     refetchInterval: REFETCH,
   })
 }
@@ -137,6 +146,18 @@ export function useLinkLoadCurve(tag: string, filters: QueryFilters) {
     refetchInterval: REFETCH,
   })
 }
+
+/** Configured links in API order (same cache entry as useLinkColors). */
+export function useLinkConfigs() {
+  const { data } = useQuery({
+    queryKey: ["admin-links"],
+    queryFn: () => api.adminLinks(),
+    staleTime: 30_000,
+  })
+  return data?.data ?? EMPTY_LINKS
+}
+
+const EMPTY_LINKS: LinkConfig[] = []
 
 export function useLinkColors() {
   const { data } = useQuery({

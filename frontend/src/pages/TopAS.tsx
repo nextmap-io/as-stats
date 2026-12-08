@@ -1,5 +1,5 @@
 import { useMemo } from "react"
-import { useSearchParams } from "react-router-dom"
+import { Link, useSearchParams } from "react-router-dom"
 import { useTopAS } from "@/hooks/useApi"
 import { useFilters } from "@/hooks/useFilters"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -175,7 +175,15 @@ export function TopAS() {
 
   return (
     <div className="space-y-6">
-      <h1 className="text-2xl font-semibold">Top AS</h1>
+      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2">
+        <h1 className="text-2xl font-semibold">Top AS</h1>
+        <Link
+          to={`/top/as/graphs${filterSearch}`}
+          className="text-[13px] text-foreground-secondary underline underline-offset-2 hover:text-foreground"
+        >
+          IPv4 / IPv6 graphs by link
+        </Link>
+      </div>
 
       <Card>
         <CardHeader>
