@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.8.0] - 2026-12-08
+
 ### Security
 - Login: the pending OAuth state, PKCE verifier and an OIDC nonce travel in an
   encrypted, short-lived `as_stats_login` cookie (`SameSite=Lax`, `/auth/`)
@@ -31,15 +33,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Development compose: ClickHouse (8123, 9000) and the API (8080) are
   published on 127.0.0.1 only.
 
-### Changed
-- Dependencies: clickhouse-go 2.52, go-oidc 3.22 (go-jose 4.1.8,
-  klauspost/compress 1.20.4, brotli 1.3.0, x/sys 0.50), runtime images on
-  Alpine 3.25, frontend npm group (11 updates, including typescript-eslint
-  8.74, which moves off the vulnerable minimatch 10).
-- ClickHouse 26.8: the tested and documented image is now
-  `clickhouse/clickhouse-server:26.8.59.11-alpine` (latest 26.8 LTS patch;
-  26.8.36.3 remains the minimum for CVE-2026-116366).
-
 ### Added
 - **Traffic › AS graphs** (`/top/as/graphs`): the top networks (10, 25 or 50,
   `?limit=` in the URL), each with its IPv4 and IPv6 traffic side by side,
@@ -56,6 +49,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (default 50); `ip_version` is refused (400). `meta.from` / `meta.to` are the
   whole buckets read, `meta.step_seconds` their width. Cached 30 s like the
   other read routes.
+
+### Changed
+- Dependencies: clickhouse-go 2.52, go-oidc 3.22 (go-jose 4.1.8,
+  klauspost/compress 1.20.4, brotli 1.3.0, x/sys 0.50), runtime images on
+  Alpine 3.25, frontend npm group (11 updates, including typescript-eslint
+  8.74, which moves off the vulnerable minimatch 10).
+- ClickHouse 26.8: the tested and documented image is now
+  `clickhouse/clickhouse-server:26.8.59.11-alpine` (latest 26.8 LTS patch;
+  26.8.36.3 remains the minimum for CVE-2026-116366).
+- **Upgrade notes:** behind a host reverse proxy that forwards to the
+  frontend's published port (the README's Caddy setup), set
+  `API_TRUSTED_PROXIES` to the Docker bridge gateway (`docker network inspect
+  <project>_default`), or every client shares one rate-limit bucket. Logins
+  in progress when the API restarts must be started again. Pages that search
+  conversations over more than 24 hours now get an explanation instead of
+  data.
 
 ### Fixed
 - `GET /api/v1/top/as/traffic` on windows of 3 hours or less: a flow between
