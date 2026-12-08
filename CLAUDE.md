@@ -476,6 +476,19 @@ Registered only when the corresponding `FEATURE_*` env var is set.
 - OIDC with PKCE (Authorization Code Flow) via `coreos/go-oidc` +
   `golang.org/x/oauth2`.
 - Session cookies: `SameSite=Strict`, `HttpOnly`, `Secure`.
+- A login in flight keeps nothing on the server: `/auth/login` seals state,
+  PKCE verifier and nonce (AES-GCM, per-process key) into the
+  `as_stats_login` cookie (`SameSite=Lax` — Strict would be stripped on the
+  IdP's redirect back — path `/auth/`, 5 min); the callback opens it,
+  compares the state, clears it and checks the ID token's nonce
+  (`TestOIDCLoginEndToEnd`, fake provider).
+- Client address (`middleware.ClientIP`): forwarded headers only from a
+  private-range peer, right-most `X-Forwarded-For` entry, skipping the
+  explicit `API_TRUSTED_PROXIES` hops — never "every private address"
+  (bug #11).
+- API reads: `QueryMemoryLimit` (`API_QUERY_MAX_MEMORY`) on the whole
+  `/api/v1` tree, `Concurrency` (`API_HEAVY_QUERY_CONCURRENCY`) on the
+  raw-flow routes. Collector / engine / retention never carry these.
 - RBAC: `admin` / `viewer`. The callback grants **admin** to any user whose
   `roles` (or `groups`) claim contains the literal string **`Admin.All`**
   — chosen to map cleanly onto Azure AD App Roles. Anything else → `viewer`.

@@ -2,13 +2,16 @@ package handler
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"log"
 	"net/http"
-	"sync"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -21,70 +24,111 @@ import (
 type AuthHandler struct {
 	cfg      *config.APIConfig
 	sessions *middleware.SessionStore
-	logins   *loginStates
+	logins   *loginSealer
 	provider *oidc.Provider
 	oauth2   *oauth2.Config
 	verifier *oidc.IDTokenVerifier
 }
 
-// loginStateTTL bounds how long a login started with /auth/login may take.
-const loginStateTTL = 5 * time.Minute
+// loginTTL bounds how long a login started with /auth/login may take.
+const loginTTL = 5 * time.Minute
 
-// maxPendingLogins caps the logins in flight: /auth/login is unauthenticated,
-// so every hit must not grow memory without bound.
-const maxPendingLogins = 10000
+// loginCookieName carries a pending login (state, PKCE verifier, nonce),
+// sealed with a per-process AES-GCM key. Nothing is kept on the server for a
+// login in flight, so /auth/login (unauthenticated) cannot fill a table, and
+// the callback only completes in the browser that started the login.
+const loginCookieName = "as_stats_login"
 
-// loginStates holds the OAuth state -> PKCE verifier of logins in flight,
-// apart from the session store: a pending login is not a session.
-type loginStates struct {
-	mu      sync.Mutex
-	pending map[string]loginState
+// loginCookiePath scopes the cookie to the auth endpoints.
+const loginCookiePath = "/auth/"
+
+// pendingLogin is what the login cookie holds.
+type pendingLogin struct {
+	State    string `json:"s"`
+	Verifier string `json:"v"`
+	Nonce    string `json:"n"`
+	Expires  int64  `json:"e"`
 }
 
-type loginState struct {
-	verifier  string
-	expiresAt time.Time
+// loginSealer seals and opens login cookies. The key lives only in this
+// process: a restart invalidates logins in flight (the user starts again).
+type loginSealer struct {
+	aead cipher.AEAD
 }
 
-func newLoginStates() *loginStates {
-	return &loginStates{pending: make(map[string]loginState)}
-}
+var loginCookieAAD = []byte("as-stats login v1")
 
-// put records a new login; false when maxPendingLogins are already in flight.
-func (l *loginStates) put(state, verifier string, now time.Time) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if len(l.pending) >= maxPendingLogins {
-		for k, v := range l.pending {
-			if now.After(v.expiresAt) {
-				delete(l.pending, k)
-			}
-		}
-		if len(l.pending) >= maxPendingLogins {
-			return false
-		}
+func newLoginSealer() (*loginSealer, error) {
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return nil, err
 	}
-	l.pending[state] = loginState{verifier: verifier, expiresAt: now.Add(loginStateTTL)}
-	return true
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	return &loginSealer{aead: aead}, nil
 }
 
-// take returns the verifier of a pending, unexpired login and forgets it
-// (a state is single use).
-func (l *loginStates) take(state string, now time.Time) (string, bool) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	v, ok := l.pending[state]
-	delete(l.pending, state)
-	if !ok || now.After(v.expiresAt) {
-		return "", false
+func (l *loginSealer) seal(p pendingLogin) (string, error) {
+	plain, err := json.Marshal(p)
+	if err != nil {
+		return "", err
 	}
-	return v.verifier, true
+	nonce := make([]byte, l.aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(l.aead.Seal(nonce, nonce, plain, loginCookieAAD)), nil
+}
+
+// open returns the pending login in a cookie value, or false when it was not
+// sealed by this process, was altered, or has expired.
+func (l *loginSealer) open(value string, now time.Time) (pendingLogin, bool) {
+	raw, err := base64.RawURLEncoding.DecodeString(value)
+	if err != nil || len(raw) < l.aead.NonceSize() {
+		return pendingLogin{}, false
+	}
+	plain, err := l.aead.Open(nil, raw[:l.aead.NonceSize()], raw[l.aead.NonceSize():], loginCookieAAD)
+	if err != nil {
+		return pendingLogin{}, false
+	}
+	var p pendingLogin
+	if err := json.Unmarshal(plain, &p); err != nil || p.State == "" || p.Verifier == "" || p.Nonce == "" {
+		return pendingLogin{}, false
+	}
+	if now.Unix() > p.Expires {
+		return pendingLogin{}, false
+	}
+	return p, true
+}
+
+func setLoginCookie(w http.ResponseWriter, value string, maxAge int) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     loginCookieName,
+		Value:    value,
+		Path:     loginCookiePath,
+		MaxAge:   maxAge,
+		HttpOnly: true,
+		Secure:   true,
+		// Lax, not Strict: the callback is a top-level navigation coming
+		// back from the identity provider, which Strict would strip.
+		SameSite: http.SameSiteLaxMode,
+	})
 }
 
 // NewAuthHandler creates a new AuthHandler.
 // If OIDC is enabled, it discovers the provider's configuration.
 func NewAuthHandler(cfg *config.APIConfig, sessions *middleware.SessionStore) *AuthHandler {
-	h := &AuthHandler{cfg: cfg, sessions: sessions, logins: newLoginStates()}
+	logins, err := newLoginSealer()
+	if err != nil {
+		log.Fatalf("auth: login cookie key: %v", err)
+	}
+	h := &AuthHandler{cfg: cfg, sessions: sessions, logins: logins}
 
 	if cfg.AuthEnabled && cfg.OIDCIssuer != "" {
 		provider, err := oidc.NewProvider(context.Background(), cfg.OIDCIssuer)
@@ -132,15 +176,29 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 	codeChallenge := computeS256Challenge(codeVerifier)
 
-	if !h.logins.put(state, codeVerifier, time.Now()) {
-		writeError(w, http.StatusServiceUnavailable, "too many logins in progress")
+	nonce, err := randomString(32)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to generate nonce")
 		return
 	}
 
-	// Build authorization URL with PKCE
+	sealed, err := h.logins.seal(pendingLogin{
+		State:    state,
+		Verifier: codeVerifier,
+		Nonce:    nonce,
+		Expires:  time.Now().Add(loginTTL).Unix(),
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to start login")
+		return
+	}
+	setLoginCookie(w, sealed, int(loginTTL.Seconds()))
+
+	// Build authorization URL with PKCE and a nonce bound to the ID token.
 	authURL := h.oauth2.AuthCodeURL(state,
 		oauth2.SetAuthURLParam("code_challenge", codeChallenge),
 		oauth2.SetAuthURLParam("code_challenge_method", "S256"),
+		oidc.Nonce(nonce),
 	)
 
 	http.Redirect(w, r, authURL, http.StatusFound)
@@ -167,11 +225,20 @@ func (h *AuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "missing state parameter")
 		return
 	}
-	codeVerifier, ok := h.logins.take(state, time.Now())
-	if !ok {
+	// The login must have been started by this browser: its sealed cookie
+	// carries the state, PKCE verifier and nonce. It is single use.
+	cookie, err := r.Cookie(loginCookieName)
+	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid or expired state")
 		return
 	}
+	setLoginCookie(w, "", -1)
+	pending, ok := h.logins.open(cookie.Value, time.Now())
+	if !ok || subtle.ConstantTimeCompare([]byte(pending.State), []byte(state)) != 1 {
+		writeError(w, http.StatusBadRequest, "invalid or expired state")
+		return
+	}
+	codeVerifier := pending.Verifier
 
 	// Exchange authorization code for tokens (with PKCE verifier)
 	code := r.URL.Query().Get("code")
@@ -199,6 +266,11 @@ func (h *AuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 	idToken, err := h.verifier.Verify(r.Context(), rawIDToken)
 	if err != nil {
 		log.Printf("OIDC ID token verification error: %v", err)
+		writeError(w, http.StatusBadRequest, "invalid ID token")
+		return
+	}
+	if subtle.ConstantTimeCompare([]byte(idToken.Nonce), []byte(pending.Nonce)) != 1 {
+		log.Printf("OIDC ID token nonce mismatch")
 		writeError(w, http.StatusBadRequest, "invalid ID token")
 		return
 	}

@@ -1,13 +1,20 @@
 package handler
 
 import (
-	"fmt"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	jose "github.com/go-jose/go-jose/v4"
 	"github.com/nextmap-io/as-stats/internal/api/middleware"
 	"github.com/nextmap-io/as-stats/internal/config"
 	"golang.org/x/oauth2"
@@ -28,7 +35,8 @@ func newTestAuthHandler(t *testing.T) (*AuthHandler, *middleware.SessionStore) {
 	return h, sessions
 }
 
-func startLogin(t *testing.T, h *AuthHandler) string {
+// login runs /auth/login and returns the authorize URL and the login cookie.
+func login(t *testing.T, h *AuthHandler) (*url.URL, *http.Cookie) {
 	t.Helper()
 	rec := httptest.NewRecorder()
 	h.Login(rec, httptest.NewRequest(http.MethodGet, "/auth/login", nil))
@@ -39,22 +47,33 @@ func startLogin(t *testing.T, h *AuthHandler) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := loc.Query().Get("state")
-	if state == "" {
-		t.Fatalf("no state in %q", loc)
+	if loc.Query().Get("state") == "" || loc.Query().Get("nonce") == "" || loc.Query().Get("code_challenge") == "" {
+		t.Fatalf("authorize URL lacks state / nonce / code_challenge: %q", loc)
 	}
-	return state
+	var cookie *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == loginCookieName {
+			cookie = c
+		}
+	}
+	if cookie == nil {
+		t.Fatal("no login cookie")
+	}
+	if cookie.SameSite != http.SameSiteLaxMode || !cookie.HttpOnly || !cookie.Secure || cookie.Path != loginCookiePath {
+		t.Fatalf("login cookie attributes: %+v", cookie)
+	}
+	return loc, cookie
 }
 
-// A pending login's state is not a session.
+// Nothing a login hands out authenticates as a session.
 func TestLoginStateIsNotASession(t *testing.T) {
 	h, sessions := newTestAuthHandler(t)
-	state := startLogin(t, h)
+	loc, cookie := login(t, h)
 
 	protected := middleware.AuthMiddleware(&config.APIConfig{}, sessions, nil)(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
 
-	for _, id := range []string{state} {
+	for _, id := range []string{loc.Query().Get("state"), cookie.Value} {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/alerts", nil)
 		req.AddCookie(&http.Cookie{Name: "as_stats_session", Value: id})
 		rec := httptest.NewRecorder()
@@ -70,11 +89,6 @@ func TestLoginStateIsNotASession(t *testing.T) {
 		if rec.Code != http.StatusUnauthorized {
 			t.Errorf("bearer %q: status %d, want 401", id, rec.Code)
 		}
-	}
-
-	// The state still completes its own login exactly once.
-	if _, ok := h.logins.take(state, time.Now()); !ok {
-		t.Fatal("login state lost")
 	}
 }
 
@@ -97,35 +111,262 @@ func TestSessionWithoutRoleRejected(t *testing.T) {
 	}
 }
 
-func TestLoginStatesSingleUseAndExpiry(t *testing.T) {
-	l := newLoginStates()
+func TestLoginSealer(t *testing.T) {
+	a, err := newLoginSealer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := newLoginSealer()
 	now := time.Now()
-	if !l.put("s1", "v1", now) {
-		t.Fatal("put refused")
+	p := pendingLogin{State: "s", Verifier: "v", Nonce: "n", Expires: now.Add(loginTTL).Unix()}
+	sealed, err := a.seal(p)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if v, ok := l.take("s1", now); !ok || v != "v1" {
-		t.Fatalf("take = %q, %v", v, ok)
+	if got, ok := a.open(sealed, now); !ok || got != p {
+		t.Fatalf("open = %+v, %v", got, ok)
 	}
-	if _, ok := l.take("s1", now); ok {
-		t.Fatal("state accepted twice")
+	if _, ok := a.open(sealed, now.Add(loginTTL+2*time.Second)); ok {
+		t.Error("expired login accepted")
 	}
-	l.put("s2", "v2", now)
-	if _, ok := l.take("s2", now.Add(loginStateTTL+time.Second)); ok {
-		t.Fatal("expired state accepted")
+	if _, ok := b.open(sealed, now); ok {
+		t.Error("login sealed by another process accepted")
+	}
+	raw, _ := base64.RawURLEncoding.DecodeString(sealed)
+	raw[len(raw)-1] ^= 1
+	if _, ok := a.open(base64.RawURLEncoding.EncodeToString(raw), now); ok {
+		t.Error("altered login accepted")
+	}
+	for _, junk := range []string{"", "x", "!!!", strings.Repeat("A", 40)} {
+		if _, ok := a.open(junk, now); ok {
+			t.Errorf("junk %q accepted", junk)
+		}
 	}
 }
 
-func TestLoginStatesBounded(t *testing.T) {
-	l := newLoginStates()
+// fakeIDP is a minimal OIDC provider: discovery, JWKS, and a token endpoint
+// that checks PKCE and returns an ID token carrying the nonce it is told to.
+type fakeIDP struct {
+	srv       *httptest.Server
+	key       *rsa.PrivateKey
+	mu        sync.Mutex
+	challenge string
+	nonce     string
+	roles     []string
+}
+
+func newFakeIDP(t *testing.T) *fakeIDP {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeIDP{key: key}
+	mux := http.NewServeMux()
+	f.srv = httptest.NewServer(mux)
+	t.Cleanup(f.srv.Close)
+	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"issuer":                                f.srv.URL,
+			"authorization_endpoint":                f.srv.URL + "/authorize",
+			"token_endpoint":                        f.srv.URL + "/token",
+			"jwks_uri":                              f.srv.URL + "/jwks",
+			"id_token_signing_alg_values_supported": []string{"RS256"},
+		})
+	})
+	mux.HandleFunc("/jwks", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{
+			{Key: &key.PublicKey, KeyID: "k1", Algorithm: "RS256", Use: "sig"},
+		}})
+	})
+	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		f.mu.Lock()
+		challenge, nonce, roles := f.challenge, f.nonce, f.roles
+		f.mu.Unlock()
+		sum := sha256.Sum256([]byte(r.PostForm.Get("code_verifier")))
+		if r.PostForm.Get("code") != "good-code" || base64.RawURLEncoding.EncodeToString(sum[:]) != challenge {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token": "at",
+			"token_type":   "Bearer",
+			"expires_in":   300,
+			"id_token":     f.idToken(t, nonce, roles),
+		})
+	})
+	return f
+}
+
+func (f *fakeIDP) idToken(t *testing.T, nonce string, roles []string) string {
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: f.key},
+		(&jose.SignerOptions{}).WithType("JWT").WithHeader("kid", "k1"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now()
-	for i := 0; i < maxPendingLogins; i++ {
-		l.put(fmt.Sprint("s", i), "v", now)
+	claims, _ := json.Marshal(map[string]any{
+		"iss": f.srv.URL, "sub": "user-1", "aud": "client",
+		"iat": now.Unix(), "exp": now.Add(5 * time.Minute).Unix(),
+		"nonce": nonce, "email": "user@example.org", "roles": roles,
+	})
+	obj, err := signer.Sign(claims)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if l.put("extra", "v", now) {
-		t.Fatal("put accepted beyond maxPendingLogins")
+	s, err := obj.CompactSerialize()
+	if err != nil {
+		t.Fatal(err)
 	}
-	// Once the pending logins expire, new ones are accepted again.
-	if !l.put("extra", "v", now.Add(loginStateTTL+time.Second)) {
-		t.Fatal("put refused after expiry")
+	return s
+}
+
+// authorize records what the browser was sent to the IdP with, as a real
+// IdP would, and sets the nonce the ID token will carry.
+func (f *fakeIDP) authorize(loc *url.URL, nonceOverride string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.challenge = loc.Query().Get("code_challenge")
+	f.nonce = loc.Query().Get("nonce")
+	if nonceOverride != "" {
+		f.nonce = nonceOverride
 	}
+}
+
+func callback(h *AuthHandler, state, code string, cookie *http.Cookie) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodGet, "/auth/callback?state="+url.QueryEscape(state)+"&code="+code, nil)
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	rec := httptest.NewRecorder()
+	h.Callback(rec, req)
+	return rec
+}
+
+func sessionCookie(rec *httptest.ResponseRecorder) *http.Cookie {
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == "as_stats_session" && c.Value != "" {
+			return c
+		}
+	}
+	return nil
+}
+
+// The whole login, end to end against a fake provider: the browser that
+// started the login completes it; nobody else can, and nothing replays.
+func TestOIDCLoginEndToEnd(t *testing.T) {
+	idp := newFakeIDP(t)
+	sessions := middleware.NewSessionStore()
+	h := NewAuthHandler(&config.APIConfig{
+		AuthEnabled:  true,
+		OIDCIssuer:   idp.srv.URL,
+		OIDCClientID: "client",
+		OIDCSecret:   "secret",
+		OIDCRedirect: "https://as-stats.example/auth/callback",
+		OIDCScopes:   []string{"openid", "email"},
+	}, sessions)
+	if h.oauth2 == nil {
+		t.Fatal("provider discovery failed")
+	}
+
+	t.Run("happy path, admin role", func(t *testing.T) {
+		loc, cookie := login(t, h)
+		idp.mu.Lock()
+		idp.roles = []string{"Admin.All"}
+		idp.mu.Unlock()
+		idp.authorize(loc, "")
+		rec := callback(h, loc.Query().Get("state"), "good-code", cookie)
+		if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/" {
+			t.Fatalf("callback = %d %q: %s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+		}
+		sc := sessionCookie(rec)
+		if sc == nil {
+			t.Fatal("no session cookie")
+		}
+		u, ok := sessions.Get(sc.Value)
+		if !ok || u.Role != "admin" || u.Sub != "user-1" {
+			t.Fatalf("session = %+v, %v", u, ok)
+		}
+		cleared := false
+		for _, c := range rec.Result().Cookies() {
+			if c.Name == loginCookieName && c.MaxAge < 0 {
+				cleared = true
+			}
+		}
+		if !cleared {
+			t.Error("login cookie not cleared by the callback")
+		}
+	})
+
+	t.Run("viewer by default", func(t *testing.T) {
+		loc, cookie := login(t, h)
+		idp.mu.Lock()
+		idp.roles = nil
+		idp.mu.Unlock()
+		idp.authorize(loc, "")
+		rec := callback(h, loc.Query().Get("state"), "good-code", cookie)
+		sc := sessionCookie(rec)
+		if sc == nil {
+			t.Fatalf("callback = %d: %s", rec.Code, rec.Body.String())
+		}
+		if u, _ := sessions.Get(sc.Value); u == nil || u.Role != "viewer" {
+			t.Fatalf("role = %+v", u)
+		}
+	})
+
+	t.Run("callback without the login cookie (another browser)", func(t *testing.T) {
+		loc, _ := login(t, h)
+		idp.authorize(loc, "")
+		rec := callback(h, loc.Query().Get("state"), "good-code", nil)
+		if rec.Code != http.StatusBadRequest || sessionCookie(rec) != nil {
+			t.Fatalf("callback = %d, want 400 and no session", rec.Code)
+		}
+	})
+
+	t.Run("state from one login, cookie from another", func(t *testing.T) {
+		locA, _ := login(t, h)
+		locB, cookieB := login(t, h)
+		idp.authorize(locB, "")
+		rec := callback(h, locA.Query().Get("state"), "good-code", cookieB)
+		if rec.Code != http.StatusBadRequest || sessionCookie(rec) != nil {
+			t.Fatalf("callback = %d, want 400 and no session", rec.Code)
+		}
+	})
+
+	t.Run("ID token with another nonce", func(t *testing.T) {
+		loc, cookie := login(t, h)
+		idp.authorize(loc, "not-the-nonce")
+		rec := callback(h, loc.Query().Get("state"), "good-code", cookie)
+		if rec.Code != http.StatusBadRequest || sessionCookie(rec) != nil {
+			t.Fatalf("callback = %d, want 400 and no session", rec.Code)
+		}
+	})
+
+	t.Run("bad code", func(t *testing.T) {
+		loc, cookie := login(t, h)
+		idp.authorize(loc, "")
+		rec := callback(h, loc.Query().Get("state"), "bad-code", cookie)
+		if rec.Code != http.StatusBadRequest || sessionCookie(rec) != nil {
+			t.Fatalf("callback = %d, want 400 and no session", rec.Code)
+		}
+	})
+
+	t.Run("many logins keep nothing on the server", func(t *testing.T) {
+		for i := 0; i < 20000; i++ {
+			rec := httptest.NewRecorder()
+			h.Login(rec, httptest.NewRequest(http.MethodGet, "/auth/login", nil))
+			if rec.Code != http.StatusFound {
+				t.Fatalf("login %d: status %d", i, rec.Code)
+			}
+		}
+		// A real login still goes through after the flood.
+		loc, cookie := login(t, h)
+		idp.authorize(loc, "")
+		if rec := callback(h, loc.Query().Get("state"), "good-code", cookie); sessionCookie(rec) == nil {
+			t.Fatalf("callback after flood = %d: %s", rec.Code, rec.Body.String())
+		}
+	})
 }

@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/netip"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/nextmap-io/as-stats/internal/model"
@@ -359,7 +361,31 @@ var errFlowSearchNeedsFilter = errors.New(
 // (IP or CIDR), an AS or a port. Link, protocol, IP version and min_bytes
 // keep most of the log in scope.
 func hasSelectiveFlowFilter(f model.FlowSearchFilters) bool {
-	return f.SrcIP != "" || f.DstIP != "" ||
+	return selectiveAddress(f.SrcIP) || selectiveAddress(f.DstIP) ||
 		f.SrcAS != 0 || f.DstAS != 0 ||
 		f.SrcPort != 0 || f.DstPort != 0 || f.Port != 0
+}
+
+// selectiveAddress reports whether an IP / CIDR filter actually narrows the
+// log: a single address, or a prefix of at least /16 (IPv4) or /32 (IPv6).
+// 0.0.0.0/0, ::/0 and other near-global ranges do not count.
+func selectiveAddress(s string) bool {
+	if s == "" {
+		return false
+	}
+	if !strings.Contains(s, "/") {
+		return true
+	}
+	p, err := netip.ParsePrefix(s)
+	if err != nil {
+		return false
+	}
+	bits := p.Bits()
+	if p.Addr().Is4In6() {
+		bits -= 96
+	}
+	if p.Addr().Is4() || p.Addr().Is4In6() {
+		return bits >= 16
+	}
+	return bits >= 32
 }

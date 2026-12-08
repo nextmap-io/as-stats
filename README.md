@@ -373,6 +373,9 @@ Everything is environment-variable driven. The full list lives in
 | `COLLECTOR_SHUTDOWN_TIMEOUT` | `40s` | Bound on the SIGTERM drain + final flush; keep below the container stop grace period |
 | `LOCAL_AS` | *(none)* | Your AS number. At startup the collector and the API fetch its announced prefixes from RIPEstat: they define "your" addresses (alert scope, Live Threats, internal / external IP views), and the collector remaps private ASNs on flows from those prefixes to this AS |
 | `API_CORS_ORIGINS` | `http://localhost:5173` | Comma-separated allowed origins |
+| `API_TRUSTED_PROXIES` | (empty) | Forwarding hops (IPs / CIDRs) skipped from the right of `X-Forwarded-For` when resolving the client address. Behind a host proxy forwarding to the frontend's published port, set the Docker bridge gateway (e.g. `172.18.0.1`); otherwise every client shares one rate-limit bucket |
+| `API_QUERY_MAX_MEMORY` | `1073741824` | Memory cap (bytes) of each ClickHouse query an API request runs; `0` = none |
+| `API_HEAVY_QUERY_CONCURRENCY` | `4` | Raw-flow requests (flow search, conversations, anomaly explanation, AS peers) running at once; others wait up to 10 s, then 503 |
 | `RETENTION_RECONCILE_INTERVAL` | `15m` | How often the collector applies retention changes |
 | `CONFIG_PURGE_DAYS` | `30` | Soft-deleted rules, webhooks, host groups and report schedules are purged after this many days |
 

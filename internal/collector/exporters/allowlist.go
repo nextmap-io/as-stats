@@ -47,7 +47,12 @@ func Parse(s string) (*AllowList, error) {
 			p = netip.PrefixFrom(addr, addr.BitLen())
 		}
 		if p.Addr().Is4In6() {
-			p = netip.PrefixFrom(p.Addr().Unmap(), max(p.Bits()-96, 0))
+			// Below /96 an IPv4-mapped prefix is not an IPv4 range; clamping
+			// it would silently allow every IPv4 source.
+			if p.Bits() < 96 {
+				return nil, fmt.Errorf("invalid exporter %q: IPv4-mapped prefix shorter than /96", entry)
+			}
+			p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
 		}
 		prefixes = append(prefixes, p.Masked())
 	}

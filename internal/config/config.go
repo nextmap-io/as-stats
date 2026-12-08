@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -117,16 +118,25 @@ type CollectorConfig struct {
 
 // APIConfig holds API server settings.
 type APIConfig struct {
-	ClickHouse   ClickHouseConfig
-	ListenAddr   string
-	CORSOrigins  []string
-	LocalAS      uint32
-	AuthEnabled  bool
-	OIDCIssuer   string
-	OIDCClientID string
-	OIDCSecret   string
-	OIDCRedirect string
-	OIDCScopes   []string
+	ClickHouse  ClickHouseConfig
+	ListenAddr  string
+	CORSOrigins []string
+	// TrustedProxies are forwarding hops skipped from the right of
+	// X-Forwarded-For (API_TRUSTED_PROXIES, IPs or CIDRs).
+	TrustedProxies []netip.Prefix
+	// QueryMaxMemory caps each ClickHouse query an API request runs
+	// (API_QUERY_MAX_MEMORY bytes, default 1 GiB, 0 = no cap).
+	QueryMaxMemory uint64
+	// HeavyQueryConcurrency bounds the raw-flow routes running at once
+	// (API_HEAVY_QUERY_CONCURRENCY, default 4, 0 = unbounded).
+	HeavyQueryConcurrency int
+	LocalAS               uint32
+	AuthEnabled           bool
+	OIDCIssuer            string
+	OIDCClientID          string
+	OIDCSecret            string
+	OIDCRedirect          string
+	OIDCScopes            []string
 
 	// Feature flags — control UI/API exposure of optional features
 	FeatureFlowSearch bool // /flows/search, detailed forensic log
@@ -324,28 +334,44 @@ func LoadAPI() (*APIConfig, error) {
 		return nil, fmt.Errorf("BGP_API_TOKEN must be at least %d characters (e.g. openssl rand -hex 32)", bgp.MinAPITokenLen)
 	}
 
+	trustedProxies, err := parsePrefixList(os.Getenv("API_TRUSTED_PROXIES"))
+	if err != nil {
+		return nil, fmt.Errorf("API_TRUSTED_PROXIES: %w", err)
+	}
+	queryMaxMemory, err := strconv.ParseUint(envOr("API_QUERY_MAX_MEMORY", "1073741824"), 10, 64)
+	if err != nil {
+		return nil, fmt.Errorf("API_QUERY_MAX_MEMORY: want a byte count, e.g. 1073741824")
+	}
+	heavyConcurrency, err := strconv.Atoi(envOr("API_HEAVY_QUERY_CONCURRENCY", "4"))
+	if err != nil || heavyConcurrency < 0 {
+		return nil, fmt.Errorf("API_HEAVY_QUERY_CONCURRENCY: want an integer >= 0")
+	}
+
 	cfg := &APIConfig{
-		ClickHouse:          loadClickHouse(),
-		ListenAddr:          envOr("API_LISTEN_ADDR", ":8080"),
-		CORSOrigins:         origins,
-		LocalAS:             uint32(apiLocalAS),
-		AuthEnabled:         authEnabled,
-		OIDCIssuer:          envOr("OIDC_ISSUER_URL", ""),
-		OIDCClientID:        envOr("OIDC_CLIENT_ID", ""),
-		OIDCSecret:          envOr("OIDC_CLIENT_SECRET", ""),
-		OIDCRedirect:        envOr("OIDC_REDIRECT_URL", "http://localhost:8080/auth/callback"),
-		OIDCScopes:          scopes,
-		FeatureFlowSearch:   featureFlowSearch,
-		FeaturePortStats:    featurePortStats,
-		FeatureAlerts:       featureAlerts,
-		FeatureReports:      featureReports,
-		SMTP:                smtp,
-		PrometheusAllowCIDR: splitCSV(envOr("PROMETHEUS_ALLOW_CIDR", "")),
-		PrometheusUser:      envOr("PROMETHEUS_USER", ""),
-		PrometheusPass:      envOr("PROMETHEUS_PASS", ""),
-		BGPEnabled:          bgpEnabled,
-		BGP:                 bgpSettings,
-		BGPAPIToken:         bgpToken,
+		ClickHouse:            loadClickHouse(),
+		ListenAddr:            envOr("API_LISTEN_ADDR", ":8080"),
+		CORSOrigins:           origins,
+		TrustedProxies:        trustedProxies,
+		QueryMaxMemory:        queryMaxMemory,
+		HeavyQueryConcurrency: heavyConcurrency,
+		LocalAS:               uint32(apiLocalAS),
+		AuthEnabled:           authEnabled,
+		OIDCIssuer:            envOr("OIDC_ISSUER_URL", ""),
+		OIDCClientID:          envOr("OIDC_CLIENT_ID", ""),
+		OIDCSecret:            envOr("OIDC_CLIENT_SECRET", ""),
+		OIDCRedirect:          envOr("OIDC_REDIRECT_URL", "http://localhost:8080/auth/callback"),
+		OIDCScopes:            scopes,
+		FeatureFlowSearch:     featureFlowSearch,
+		FeaturePortStats:      featurePortStats,
+		FeatureAlerts:         featureAlerts,
+		FeatureReports:        featureReports,
+		SMTP:                  smtp,
+		PrometheusAllowCIDR:   splitCSV(envOr("PROMETHEUS_ALLOW_CIDR", "")),
+		PrometheusUser:        envOr("PROMETHEUS_USER", ""),
+		PrometheusPass:        envOr("PROMETHEUS_PASS", ""),
+		BGPEnabled:            bgpEnabled,
+		BGP:                   bgpSettings,
+		BGPAPIToken:           bgpToken,
 	}
 
 	// Validate OIDC config when auth is enabled
@@ -470,6 +496,42 @@ func parseSamplingOverride(s string) (map[string]uint32, error) {
 			return nil, fmt.Errorf("invalid COLLECTOR_SAMPLING_OVERRIDE entry %q: want <router-ip>=<rate>, rate >= 1", entry)
 		}
 		out[ip.String()] = uint32(rate)
+	}
+	return out, nil
+}
+
+// parsePrefixList parses a comma-separated list of IPs / CIDRs. IPv4-mapped
+// IPv6 forms are unmapped; a mapped prefix shorter than /96 is refused (it
+// would not be an IPv4 range).
+func parsePrefixList(s string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for _, item := range splitCSV(s) {
+		var p netip.Prefix
+		if strings.Contains(item, "/") {
+			var err error
+			if p, err = netip.ParsePrefix(item); err != nil {
+				return nil, fmt.Errorf("invalid entry %q", item)
+			}
+		} else {
+			a, err := netip.ParseAddr(item)
+			if err != nil {
+				return nil, fmt.Errorf("invalid entry %q", item)
+			}
+			if a.Zone() != "" {
+				return nil, fmt.Errorf("invalid entry %q: zoned address", item)
+			}
+			p = netip.PrefixFrom(a, a.BitLen())
+		}
+		if p.Addr().Zone() != "" {
+			return nil, fmt.Errorf("invalid entry %q: zoned address", item)
+		}
+		if p.Addr().Is4In6() {
+			if p.Bits() < 96 {
+				return nil, fmt.Errorf("invalid entry %q: IPv4-mapped prefix shorter than /96", item)
+			}
+			p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+		}
+		out = append(out, p.Masked())
 	}
 	return out, nil
 }

@@ -21,6 +21,7 @@ import (
 // background loops it starts (BGP expiry / reconciliation).
 func NewRouter(ctx context.Context, s *store.ClickHouseStore, cfg *config.APIConfig, localIPFilter string, localPrefixes []string) http.Handler {
 	r := chi.NewRouter()
+	middleware.SetTrustedProxies(cfg.TrustedProxies)
 
 	// Global middleware
 	r.Use(chimw.RequestID)
@@ -139,6 +140,14 @@ func NewRouter(ctx context.Context, s *store.ClickHouseStore, cfg *config.APICon
 			r.Use(middleware.AuthMiddleware(cfg, sessions, tokenAuth))
 		}
 
+		// Every ClickHouse query of an API request is memory-capped, and the
+		// routes that scan raw flows run a few at a time, so API reads cannot
+		// starve the collector's inserts.
+		if cfg.QueryMaxMemory > 0 {
+			r.Use(middleware.QueryMemoryLimit(cfg.QueryMaxMemory))
+		}
+		heavy := middleware.Concurrency(cfg.HeavyQueryConcurrency, 10*time.Second)
+
 		// CSRF must wrap the WHOLE API, not just the write-only groups.
 		// setCSRFCookie only runs on a safe method that passes through a
 		// CSRF-wrapped route; when it was mounted solely on groups containing
@@ -192,7 +201,7 @@ func NewRouter(ctx context.Context, s *store.ClickHouseStore, cfg *config.APICon
 			// group: none of these handlers reads the caller's identity, and
 			// they are the heaviest pages (flows_raw scans, 5–8 queries).
 			r.Get("/as/{asn}", h.ASDetail)
-			r.Get("/as/{asn}/peers", h.ASPeers)
+			r.With(heavy).Get("/as/{asn}/peers", h.ASPeers)
 			r.Get("/as/{asn}/ips", h.ASTopIPs)
 			r.Get("/ip/{ip}", h.IPDetail)
 			r.Get("/link/{tag}", h.LinkDetail)
@@ -207,10 +216,10 @@ func NewRouter(ctx context.Context, s *store.ClickHouseStore, cfg *config.APICon
 
 		// Flow search (gated by FEATURE_FLOW_SEARCH, not cached)
 		if cfg.FeatureFlowSearch {
-			r.Get("/flows/search", h.FlowSearch)
-			r.Get("/flows/timeseries", h.FlowTimeSeries)
+			r.With(heavy).Get("/flows/search", h.FlowSearch)
+			r.With(heavy).Get("/flows/timeseries", h.FlowTimeSeries)
 			// Conversations explorer (F3) — bidirectional top talkers.
-			r.Get("/conversations", h.Conversations)
+			r.With(heavy).Get("/conversations", h.Conversations)
 		}
 
 		// Alerts (gated by FEATURE_ALERTS)
@@ -221,7 +230,7 @@ func NewRouter(ctx context.Context, s *store.ClickHouseStore, cfg *config.APICon
 			r.Get("/threats/live", h.LiveThreats)
 			// Anomaly explainability — decompose a link's window into top
 			// contributing ASes / source IPs / dst ports (Module E).
-			r.Get("/anomaly/explain", h.AnomalyExplain)
+			r.With(heavy).Get("/anomaly/explain", h.AnomalyExplain)
 			// Alert actions: CSRF is applied API-wide; admin role only for block.
 			r.Group(func(r chi.Router) {
 				r.Post("/alerts/{id}/ack", h.AcknowledgeAlert)

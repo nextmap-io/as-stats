@@ -3,8 +3,44 @@ package middleware
 import (
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
+	"sync/atomic"
 )
+
+// forwardingHops are the proxy addresses that may appear at the right of
+// X-Forwarded-For between the client and us (API_TRUSTED_PROXIES), e.g. the
+// Docker bridge gateway nginx sees when a host proxy forwards to a published
+// port. ClientIP skips them from the right. Empty (the default) keeps the
+// right-most entry. Deliberately an explicit list, never "every private
+// address": a client on a private range must not be skipped, or the walk
+// would land on an entry it wrote itself (bug #11).
+var forwardingHops atomic.Pointer[[]netip.Prefix]
+
+// SetTrustedProxies sets the forwarding hops ClientIP skips. Call once at
+// startup.
+func SetTrustedProxies(hops []netip.Prefix) {
+	h := append([]netip.Prefix(nil), hops...)
+	forwardingHops.Store(&h)
+}
+
+func isForwardingHop(s string) bool {
+	p := forwardingHops.Load()
+	if p == nil || len(*p) == 0 {
+		return false
+	}
+	a, err := netip.ParseAddr(s)
+	if err != nil {
+		return false
+	}
+	a = a.Unmap()
+	for _, n := range *p {
+		if n.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
 
 // trustedProxyNets are the peers whose forwarded headers we believe: loopback
 // and RFC1918/ULA, i.e. the reverse proxy that fronts this service in every
@@ -58,11 +94,21 @@ func ClientIP(r *http.Request) string {
 
 	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
 		parts := strings.Split(xff, ",")
-		// Right-most entry is the one appended by our own trusted proxy.
+		// Right-most entry is the one appended by our own trusted proxy;
+		// configured forwarding hops (API_TRUSTED_PROXIES) are skipped.
+		last := ""
 		for i := len(parts) - 1; i >= 0; i-- {
-			if c := strings.TrimSpace(parts[i]); c != "" {
+			c := strings.TrimSpace(parts[i])
+			if c == "" {
+				continue
+			}
+			last = c
+			if !isForwardingHop(c) {
 				return c
 			}
+		}
+		if last != "" {
+			return last
 		}
 	}
 	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
