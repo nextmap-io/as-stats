@@ -40,6 +40,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `clickhouse/clickhouse-server:26.8.59.11-alpine` (latest 26.8 LTS patch;
   26.8.36.3 remains the minimum for CVE-2026-116366).
 
+### Added
+- **Traffic › AS graphs** (`/top/as/graphs`): the top networks (10, 25 or 50,
+  `?limit=` in the URL), each with its IPv4 and IPv6 traffic side by side,
+  stacked and coloured by the link it took (the link colours set in Admin ›
+  Links, else one fixed colour per link for the whole page). The two charts
+  of a network share one scale; a version with no traffic says so. Every
+  network links to its AS page. Charts are drawn as they scroll into view.
+  It brings back the per-AS charts the home page had before 3.1, which ranked
+  IPv4 and IPv6 separately (an AS could get one chart and not the other). Also reachable from Top AS and the home page.
+- `GET /api/v1/top/as/traffic/ip-version`: the top ASes ranked once on both IP
+  versions, with `bytes`, `bytes_v4`, `bytes_v6` and per-link `series_v4` /
+  `series_v6`. Honours `period` / `from` / `to`, `link` / `links`,
+  `direction` (the AS's side, as on `/top/as`) and `LOCAL_AS`; `limit` 1–50
+  (default 50); `ip_version` is refused (400). `meta.from` / `meta.to` are the
+  whole buckets read, `meta.step_seconds` their width. Cached 30 s like the
+  other read routes.
+
+### Fixed
+- `GET /api/v1/top/as/traffic` on windows of 3 hours or less: a flow between
+  two ASes of the list was credited to the source AS only, so the destination
+  AS's series under-read. The response is otherwise unchanged.
+
 ## [3.7.2] - 2026-11-15
 
 ### Security
