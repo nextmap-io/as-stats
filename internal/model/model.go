@@ -180,6 +180,21 @@ type ASTrafficDetail struct {
 	Series   []LinkTimeSeries `json:"series"`
 }
 
+// ASTrafficByIPVersion is one AS of GET /top/as/traffic/ip-version: ranked once
+// on all its traffic (Bytes), then its per-link series split by IP version.
+// BytesV4 + BytesV6 can be below Bytes: Bytes also counts rows of no known
+// version (pre-000005 rollup rows carry ip_version 0). The series only hold
+// traffic credited to a configured link (non-empty link_tag).
+type ASTrafficByIPVersion struct {
+	ASNumber uint32           `json:"as_number"`
+	ASName   string           `json:"as_name"`
+	Bytes    uint64           `json:"bytes"`
+	BytesV4  uint64           `json:"bytes_v4"`
+	BytesV6  uint64           `json:"bytes_v6"`
+	SeriesV4 []LinkTimeSeries `json:"series_v4"`
+	SeriesV6 []LinkTimeSeries `json:"series_v6"`
+}
+
 // Overview represents the dashboard overview data.
 type Overview struct {
 	TotalBytesIn  uint64        `json:"total_bytes_in"`

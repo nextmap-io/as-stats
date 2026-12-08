@@ -1450,47 +1450,14 @@ func (s *ClickHouseStore) TopASTrafficSeries(ctx context.Context, p QueryParams)
 	// Get per-link time series for these ASes. @asns holds *grouped* ASNs, so
 	// the series must match on the grouped expression too — otherwise the
 	// PrivateASGroup sentinel matches no row and its chart comes back empty.
-	var tsQuery string
-	if plan.Raw() {
-		// flows_raw: src_as=ASN → download, dst_as=ASN → upload
-		srcAS := groupedAS("t.src_as")
-		dstAS := groupedAS("t.dst_as")
-		tsQuery = fmt.Sprintf(`
-			SELECT
-				multiIf(%[2]s IN (@asns), %[2]s, %[3]s) AS as_num,
-				toStartOfInterval(t.timestamp, INTERVAL %[1]d SECOND) AS period,
-				t.link_tag,
-				sumIf(t.bytes * t.sampling_rate, %[2]s IN (@asns)) AS bytes_in,
-				sumIf(t.bytes * t.sampling_rate, %[3]s IN (@asns)) AS bytes_out,
-				sumIf(t.packets * t.sampling_rate, %[2]s IN (@asns)) AS packets_in,
-				sumIf(t.packets * t.sampling_rate, %[3]s IN (@asns)) AS packets_out
-			FROM flows_raw t
-			WHERE t.timestamp >= @from AND t.timestamp < @to
-			  AND (%[2]s IN (@asns) OR %[3]s IN (@asns))
-			  AND t.link_tag != ''
-			  %[4]s
-			GROUP BY as_num, period, t.link_tag
-			ORDER BY as_num, period, t.link_tag
-		`, plan.Secs(), srcAS, dstAS, ipvFilter)
-	} else {
-		asExpr := groupedAS("t.as_number")
-		tsQuery = fmt.Sprintf(`
-			SELECT
-				%[2]s AS as_num,
-				toStartOfInterval(t.ts, INTERVAL %[1]d SECOND) AS period,
-				t.link_tag,
-				sumIf(t.bytes, t.direction = 'out') AS bytes_in,
-				sumIf(t.bytes, t.direction = 'in') AS bytes_out,
-				sumIf(t.packets, t.direction = 'out') AS packets_in,
-				sumIf(t.packets, t.direction = 'in') AS packets_out
-			FROM %[3]s t
-			WHERE t.ts >= @from AND t.ts < @to
-			  AND %[2]s IN (@asns)
-			  %[4]s
-			GROUP BY as_num, period, t.link_tag
-			ORDER BY as_num, period, t.link_tag
-		`, plan.Secs(), asExpr, plan.Table, ipvFilter)
+	// On flows_raw, a flow between two listed ASes counts for both (up to
+	// 3.7.2 a multiIf credited it to the source AS only). The raw plan has always
+	// dropped unlinked flows and the rollup plan kept them: unchanged here.
+	seriesIPV := ""
+	if ipvFilter != "" {
+		seriesIPV = "AND t.ip_version = @ipv"
 	}
+	tsQuery := asSeriesQuery(plan, "", false, plan.Raw(), seriesIPV)
 
 	tsArgs := append([]any{
 		clickhouse.Named("from", p.From),
