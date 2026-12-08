@@ -106,6 +106,12 @@ services:
       CLICKHOUSE_PASSWORD: "${CLICKHOUSE_PASSWORD}"
       API_LISTEN_ADDR: ":8080"
       API_CORS_ORIGINS: "${API_CORS_ORIGINS:-https://as-stats.example.com}"
+      # Forwarding hops between the client and nginx (e.g. the Docker bridge
+      # gateway when a host proxy forwards to a published port), skipped when
+      # resolving the client address. Empty = the right-most entry.
+      API_TRUSTED_PROXIES: "${API_TRUSTED_PROXIES:-}"
+      API_QUERY_MAX_MEMORY: "${API_QUERY_MAX_MEMORY:-1073741824}"
+      API_HEAVY_QUERY_CONCURRENCY: "${API_HEAVY_QUERY_CONCURRENCY:-4}"
       AUTH_ENABLED: "${AUTH_ENABLED:-true}"
       ALLOW_UNAUTHENTICATED: "${ALLOW_UNAUTHENTICATED:-false}"
       OIDC_ISSUER_URL: "${OIDC_ISSUER_URL:-}"

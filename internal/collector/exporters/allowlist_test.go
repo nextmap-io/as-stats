@@ -54,7 +54,7 @@ func TestAllows(t *testing.T) {
 }
 
 func TestParseRejectsMalformed(t *testing.T) {
-	for _, bad := range []string{"router1", "192.0.2.1/33", "192.0.2.300", "fe80::1%eth0", "10.0.0.0/8,nope"} {
+	for _, bad := range []string{"router1", "192.0.2.1/33", "192.0.2.300", "fe80::1%eth0", "10.0.0.0/8,nope", "::ffff:0.0.0.0/64"} {
 		if _, err := Parse(bad); err == nil {
 			t.Errorf("Parse(%q) accepted a malformed entry", bad)
 		}

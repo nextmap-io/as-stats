@@ -24,6 +24,12 @@ func (h *Handler) Conversations(w http.ResponseWriter, r *http.Request) {
 	}
 
 	p := parseQueryParams(r)
+	// Conversations aggregate every flow of the window (no host filter), so
+	// the window is bounded like an unfiltered flow search.
+	if p.To.Sub(p.From) > flowSearchUnfilteredMaxWindow {
+		writeError(w, http.StatusBadRequest, "conversations cover at most 24 hours: choose a shorter period")
+		return
+	}
 
 	dim := r.URL.Query().Get("dim")
 	if dim == "" {

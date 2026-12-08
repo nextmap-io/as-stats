@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- Login: the pending OAuth state, PKCE verifier and an OIDC nonce travel in an
+  encrypted, short-lived `as_stats_login` cookie (`SameSite=Lax`, `/auth/`)
+  checked by the callback, instead of a server-side table; the ID token's
+  nonce is verified. A restart of the API cancels logins in progress (start
+  again).
+- `API_TRUSTED_PROXIES` (IPs / CIDRs): forwarding hops skipped from the right
+  of `X-Forwarded-For` when resolving the client address (rate limiting,
+  audit log). Set it to the Docker bridge gateway when a host proxy (Caddy…)
+  forwards to the frontend's published port; empty keeps the right-most entry.
+- API query bounds: every ClickHouse query of an API request is capped at
+  `API_QUERY_MAX_MEMORY` (default 1 GiB), and the routes that scan raw flows
+  (flow search and time series, conversations, anomaly explanation, AS peers)
+  run at most `API_HEAVY_QUERY_CONCURRENCY` at a time (default 4; then 503
+  with `Retry-After`). `/conversations` covers at most 24 hours.
+- Flow search over more than 24 hours: an IP / CIDR filter counts as selective
+  only from /16 (IPv4) or /32 (IPv6).
+- `COLLECTOR_ALLOWED_EXPORTERS` refuses an IPv4-mapped prefix shorter than /96
+  instead of widening it to every IPv4 source.
+- Audit log redaction also matches keys that JSON decoding folds onto a field
+  name.
+- Development compose: ClickHouse (8123, 9000) and the API (8080) are
+  published on 127.0.0.1 only.
+
 ### Changed
 - Dependencies: clickhouse-go 2.52, go-oidc 3.22 (go-jose 4.1.8,
   klauspost/compress 1.20.4, brotli 1.3.0, x/sys 0.50), runtime images on

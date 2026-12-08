@@ -5,8 +5,8 @@ services:
     # runbook for 26.8 LTS (check the CPU has AVX2 first).
     image: ${CLICKHOUSE_IMAGE:-clickhouse/clickhouse-server:24.3-alpine}
     ports:
-      - "8123:8123"
-      - "9000:9000"
+      - "127.0.0.1:8123:8123"
+      - "127.0.0.1:9000:9000"
     volumes:
       - clickhouse_data:/var/lib/clickhouse
       # Caps system.*_log growth — they share the data volume and are
@@ -86,7 +86,7 @@ services:
       context: .
       dockerfile: Dockerfile.api
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     environment:
       CLICKHOUSE_ADDR: clickhouse:9000
       CLICKHOUSE_DATABASE: asstats
@@ -94,6 +94,12 @@ services:
       CLICKHOUSE_PASSWORD: asstats
       API_LISTEN_ADDR: ":8080"
       API_CORS_ORIGINS: "http://localhost:5173,http://localhost:80"
+      # Forwarding hops between the client and nginx (e.g. the Docker bridge
+      # gateway when a host proxy forwards to a published port), skipped when
+      # resolving the client address. Empty = the right-most entry.
+      API_TRUSTED_PROXIES: "${API_TRUSTED_PROXIES:-}"
+      API_QUERY_MAX_MEMORY: "${API_QUERY_MAX_MEMORY:-1073741824}"
+      API_HEAVY_QUERY_CONCURRENCY: "${API_HEAVY_QUERY_CONCURRENCY:-4}"
       AUTH_ENABLED: "false"
       ALLOW_UNAUTHENTICATED: "true"
     depends_on:

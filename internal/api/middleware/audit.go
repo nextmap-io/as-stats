@@ -176,9 +176,14 @@ func redactAuditParams(params string, isBody bool) string {
 	return string(out)
 }
 
+// jsonKeyFolder maps the two non-ASCII runes encoding/json folds onto ASCII
+// letters when it matches a key to a struct field (U+017F ſ -> s, U+212A
+// Kelvin sign -> k): "headerſ" decodes into Headers, so it must redact too.
+var jsonKeyFolder = strings.NewReplacer("ſ", "s", "K", "k")
+
 func redactMap(m map[string]any) {
 	for k, v := range m {
-		lk := strings.ToLower(k)
+		lk := strings.ToLower(jsonKeyFolder.Replace(k))
 		switch {
 		case secretParamKeys[lk]:
 			m[k] = redactedValue
