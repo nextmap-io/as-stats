@@ -164,6 +164,7 @@ UDP socket ─► [Reader, 1 goroutine] ─► packets channel (workers×64 buff
 | `internal/store/status.go` | `LiveStatus` for `GET /status/live` (10-min flows_raw scan + configured routers + disk). |
 | `internal/store/port_stats.go` | `TopProtocols`, `TopPorts` (read `traffic_by_port` only, Inbound/Outbound = `direction IN ('in','out')`, percent per direction), `ServicePort` (Go mirror of the 000018 view), `PortHistorySince`. See "Port statistics". |
 | `internal/store/as_group.go` | `groupedAS` / `groupedASName`: the private-use ASN fold every per-AS list must group on (`TestPerASListsGroupPrivateASNs`). |
+| `internal/store/top_as_traffic.go` | `TopASTrafficByIPVersion` (one ranking, series grouped by `ip_version`), `asSeriesQuery` (per-AS per-link series; on `flows_raw` one branch per side, so a flow between two listed ASes reaches both), `ASTrafficWindow` (complete buckets). Value test: `TestIntegrationTopASTrafficByIPVersion`; opt-in timing: `TestPerfTopASTrafficByIPVersion` + `testdata/top_as_perf_seed.sql`. |
 | `internal/store/flow_log.go` | `SearchFlowLog` (`port` = either side), `FlowLogTimeSeries`. Every flow-log read goes through `flowLogReadTable` (`flows_log_all`) + `flowLogTimeFilter` — see "Flow log layout" and bug #18. (`SetFlowLogRetention` removed — retention is now in `retention.go`.) |
 | `internal/store/threats.go` | Live Threats queries: `ThreatCandidates`, `ThreatBaselines`, `ThreatPeerBaselines`, `ThreatPorts`, `ThreatSeries`. Classification lives in `api/handler/threat_classify.go` (pure, table-tested). See "Live Threats". |
 | `internal/store/alerts.go` | Alert rules / alerts / webhooks / audit log CRUD. `AlertDetails` JSON marshaling for `details` column. |
@@ -402,6 +403,8 @@ All under `/api/v1/`. Common params: `from`, `to`, `period`
 | `GET` | `/status` | `Handler.Status` (windowed; cached) |
 | `GET` | `/status/live` | `Handler.StatusLive` — header health dot: last 10 min of `flows_raw` only, per-router `ok` (<120 s) / `stale` / `missing` (configured link, no flow), `disk_used_pct`; cached |
 | `GET` | `/top/as` | `Handler.TopAS` |
+| `GET` | `/top/as/traffic` | `Handler.TopASTraffic` — top N per-link series, ranked **per `ip_version`** (public API, kept as is) |
+| `GET` | `/top/as/traffic/ip-version` | `Handler.TopASTrafficByIPVersion` — top ≤ 50 ranked once on both versions, `series_v4` / `series_v6` per link (`store.TopASTrafficByIPVersion`, complete buckets); `ip_version` → 400. Own 30 s cache (32 MiB per response). Feeds Traffic › AS graphs |
 | `GET` | `/top/ip` | `Handler.TopIP` (scope: `internal` / `external`) |
 | `GET` | `/top/prefix` | `Handler.TopPrefix` |
 | `GET` | `/as/{asn}` | `Handler.ASDetail` |
@@ -438,7 +441,7 @@ the key.
 **`meta.step_seconds`**: every response holding a time series or
 percentiles of per-bucket values (`/links/traffic`, `/link/{tag}`,
 `/link/{tag}/load-curve`, `/links/capacity`, `/as/{asn}`, `/top/as/traffic`,
-`/ip/{ip}`, `/traffic/heatmap`) reports the bucket width the backend
+`/top/as/traffic/ip-version`, `/ip/{ip}`, `/traffic/heatmap`) reports the bucket width the backend
 actually used. bytes-per-bucket × 8 / `step_seconds` = bps. Compute it
 from the same plan the store query used (`store.LinkSeriesStepSeconds` &
 co.) — never re-derive it in the handler or the frontend.
