@@ -170,13 +170,18 @@ func NewRouter(ctx context.Context, s *store.ClickHouseStore, cfg *config.APICon
 		// Feature discovery (always available, no cache)
 		r.Get("/features", h.Features)
 
+		// Per-AS IPv4 / IPv6 series of the top 50: identity-free like the
+		// group below, 30 s too, but its response (~6–8 MiB of JSON over
+		// 24 h / 7 d) is above the 4 MiB default entry cap.
+		r.With(middleware.CacheWithEntryLimit(30*time.Second, 32<<20)).
+			Get("/top/as/traffic/ip-version", h.TopASTrafficByIPVersion)
+
 		// Cached read routes (30s TTL)
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.Cache(30 * time.Second))
 			r.Get("/overview", h.Overview)
 			r.Get("/top/as", h.TopAS)
 			r.Get("/top/as/traffic", h.TopASTraffic)
-			r.Get("/top/as/traffic/ip-version", h.TopASTrafficByIPVersion)
 			r.Get("/top/ip", h.TopIP)
 			r.Get("/top/prefix", h.TopPrefix)
 			r.Get("/top/country", h.TopCountry)

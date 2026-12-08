@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"sort"
 	"testing"
@@ -33,7 +34,7 @@ func TestPerfTopASTrafficByIPVersion(t *testing.T) {
 	}{{"1h", time.Hour}, {"24h", 24 * time.Hour}, {"7d", 7 * 24 * time.Hour}} {
 		p := QueryParams{From: now.Add(-w.span), To: now, ExcludeAS: 64496, Limit: 50}
 		var runs []time.Duration
-		var points, series int
+		var points, series, body int
 		for range 5 {
 			start := time.Now()
 			res, _, _, err := s.TopASTrafficByIPVersion(ctx, p)
@@ -41,6 +42,12 @@ func TestPerfTopASTrafficByIPVersion(t *testing.T) {
 				t.Fatal(err)
 			}
 			runs = append(runs, time.Since(start))
+			// Uncompressed JSON size of the data (what the response cache holds).
+			b, err := json.Marshal(res)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body = len(b)
 			points, series = 0, 0
 			for _, r := range res {
 				for _, ls := range append(append(r.SeriesV4[:0:0], r.SeriesV4...), r.SeriesV6...) {
@@ -52,7 +59,8 @@ func TestPerfTopASTrafficByIPVersion(t *testing.T) {
 		first := runs[0]
 		sort.Slice(runs, func(i, j int) bool { return runs[i] < runs[j] })
 		plan := asSeriesPlan(p.From, p.To)
-		t.Logf("%-3s %-14s step %5d s: first %v, median %v (5 runs); %d series, %d points",
-			w.name, plan.Table, plan.Secs(), first.Round(time.Millisecond), runs[2].Round(time.Millisecond), series, points)
+		t.Logf("%-3s %-14s step %5d s: first %v, median %v (5 runs); %d series, %d points, %.1f MiB JSON",
+			w.name, plan.Table, plan.Secs(), first.Round(time.Millisecond), runs[2].Round(time.Millisecond), series, points,
+			float64(body)/(1<<20))
 	}
 }

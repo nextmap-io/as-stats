@@ -32,6 +32,29 @@ func TestCacheIsBounded(t *testing.T) {
 	}
 }
 
+// TestCacheWithEntryLimit: a response above the 4 MiB default is never cached
+// by Cache, and is by CacheWithEntryLimit with a larger cap (the top-AS
+// IPv4 / IPv6 series route answers ~6–8 MiB).
+func TestCacheWithEntryLimit(t *testing.T) {
+	body := make([]byte, maxCacheEntryBytes+1<<20)
+	serve := func(mw func(http.Handler) http.Handler) string {
+		h := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(body)
+		}))
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/top/as/traffic/ip-version", nil))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/top/as/traffic/ip-version", nil))
+		return rec.Header().Get("X-Cache")
+	}
+	if got := serve(Cache(time.Minute)); got == "HIT" {
+		t.Errorf("Cache stored a %d-byte response, above its %d-byte entry cap", len(body), maxCacheEntryBytes)
+	}
+	if got := serve(CacheWithEntryLimit(time.Minute, 32<<20)); got != "HIT" {
+		t.Errorf("CacheWithEntryLimit(32 MiB) did not store a %d-byte response", len(body))
+	}
+}
+
 // TestCacheIgnoresClientNoCache: a client header must not force the heavy
 // query behind a cached GET to run again.
 func TestCacheIgnoresClientNoCache(t *testing.T) {
