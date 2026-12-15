@@ -79,3 +79,15 @@ func TestConcurrencyZeroIsUnlimited(t *testing.T) {
 		t.Fatal("handler not called")
 	}
 }
+
+func TestQueryLimitSettingsSpillBeforeTheCap(t *testing.T) {
+	s := queryLimitSettings(1 << 30)
+	if s["max_memory_usage"] != uint64(1<<30) {
+		t.Errorf("max_memory_usage = %v", s["max_memory_usage"])
+	}
+	for _, k := range []string{"max_bytes_before_external_group_by", "max_bytes_before_external_sort"} {
+		if s[k] != uint64(1<<29) {
+			t.Errorf("%s = %v, want half the cap", k, s[k])
+		}
+	}
+}
